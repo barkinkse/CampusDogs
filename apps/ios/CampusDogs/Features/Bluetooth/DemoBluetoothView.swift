@@ -1,35 +1,238 @@
 import SwiftUI
 
-/// Development scanner UI. It presents only the devices emitted by the current scanner run.
+/// Presents genuine CoreBluetooth discoveries. Collar-to-dog assignments remain admin-only,
+/// so a narrowly scoped public RPC resolves only the assigned active dog's public identity.
 struct BluetoothScanView: View {
-    @State private var dogs: [Dog] = []
     @State private var detected: [DetectedCollar] = []
-    @State private var isLoading = true
-    @State private var isScanning = false
-    @State private var loadError: String?
-    @State private var scanner: MockBluetoothScanner?
+    @State private var resolvedDogs: [Dog] = []
+    @State private var resolvingAdvertisementIdentifiers: Set<String> = []
+    @State private var resolvedAdvertisementIdentifiers: Set<String> = []
+    @State private var scanState: BluetoothScanState = .idle
+    @State private var mappingError: String?
+    @State private var locationUpdateError: String?
+    @State private var updatingDogID: UUID?
+    @State private var navigatedDog: Dog?
+    @State private var scanner: CoreBluetoothScanner?
+    private let locationProvider = OneShotLocationProvider()
 
     var body: some View {
-        Group {
-            if isLoading { CampusLoadingView("Köpekler yükleniyor…") }
-            else if let loadError { ContentUnavailableView("Köpekler yüklenemedi", systemImage: "wifi.exclamationmark", description: Text(loadError)) }
-            else if dogs.isEmpty { ContentUnavailableView("Gösterilecek aktif köpek yok", systemImage: "pawprint", description: Text("Tarama yalnızca etkin köpeklerle eşleşebilir.")) }
-            else { ScrollView { VStack(alignment: .leading, spacing: 14) { CampusSurfaceCard { VStack(alignment: .leading, spacing: 8) { Label("Bluetooth taraması", systemImage: "dot.radiowaves.left.and.right").font(.headline).foregroundStyle(CampusPalette.dark); Text("Yalnızca mevcut taramada algılanan cihazla eşleşen köpekler listelenir.").font(.subheadline).foregroundStyle(CampusPalette.muted); CampusPrimaryButton(isScanning ? "Taranıyor…" : "Taramayı Başlat", icon: "dot.radiowaves.left.and.right", isLoading: isScanning) { startScan() }.disabled(isScanning) } }; if detected.isEmpty && !isScanning { ContentUnavailableView("Algılanan cihaz yok", systemImage: "dot.radiowaves.left.and.right", description: Text("Tarama başlattığınızda bu turda algılanan köpekler burada görünür.")) } else { ForEach(detected) { collar in NavigationLink { DogLocationUpdateView(dog: collar.dog) } label: { dogCard(collar.dog) }.buttonStyle(.plain) } } }.padding(20) } }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                CampusSurfaceCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Bluetooth taraması", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.headline)
+                            .foregroundStyle(CampusPalette.dark)
+                        Text("Yakındaki kayıtlı tasmalar aranır. Eşleşen köpeği seçerek son görülen konumunu güncelleyebilirsiniz.")
+                            .font(.subheadline)
+                            .foregroundStyle(CampusPalette.muted)
+                        Label(memberStatusMessage, systemImage: statusSymbol)
+                            .font(.footnote)
+                            .foregroundStyle(CampusPalette.muted)
+                        if scanState.isScanning {
+                            CampusPrimaryButton("Taramayı Durdur", icon: "stop.fill") { scanner?.stopScanning() }
+                        } else {
+                            CampusPrimaryButton("Taramayı Başlat", icon: "dot.radiowaves.left.and.right") { startScan() }
+                        }
+                    }
+                }
+
+                if resolvedDogs.isEmpty && !scanState.isScanning {
+                    ContentUnavailableView(
+                        emptyStateTitle,
+                        systemImage: "dot.radiowaves.left.and.right",
+                        description: Text(emptyStateDescription)
+                    )
+                } else {
+                    ForEach(resolvedDogs) { dog in dogResultButton(dog) }
+                }
+
+                if !detected.isEmpty && resolvedDogs.isEmpty && scanState.isScanning {
+                    ProgressView("Eşleşen köpek bilgisi yükleniyor…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+
+                if let mappingError {
+                    CampusSurfaceCard {
+                        Label(mappingError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(CampusPalette.warning)
+                    }
+                }
+
+                if let locationUpdateError {
+                    CampusSurfaceCard {
+                        Label(locationUpdateError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .padding(20)
         }
         .background(CampusPalette.background.ignoresSafeArea())
         .navigationTitle("Bluetooth")
         .navigationBarTitleDisplayMode(.inline)
         .appHomeToolbar()
-        .task { await loadDogs() }
-        .onDisappear { scanner?.stopScanning(); scanner?.onDetection = nil }
+        .onAppear(perform: configureScannerIfNeeded)
+        .onDisappear {
+            scanner?.stopScanning()
+            scanner?.onDetection = nil
+            scanner?.onStateChange = nil
+        }
+        .navigationDestination(item: $navigatedDog) { dog in
+            DogDetailView(dog: dog, initialSection: .location)
+        }
     }
 
-    private func dogCard(_ dog: Dog) -> some View {
-        CampusSurfaceCard { HStack(spacing: 13) { DogPhotoView(url: dog.photoURL, size: 58); VStack(alignment: .leading, spacing: 6) { Text(dog.name).font(.headline).foregroundStyle(CampusPalette.dark); if let date = dog.locationUpdatedAt { Label("Son konum: \(turkishDate(date, includeTime: true))", systemImage: "mappin.and.ellipse").font(.caption).foregroundStyle(CampusPalette.muted) } else { Label("Henüz konum bilgisi yok", systemImage: "mappin.slash").font(.caption).foregroundStyle(CampusPalette.muted) } }; Spacer(); Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(CampusPalette.muted) } }
+    private var statusSymbol: String {
+        switch scanState {
+        case .scanning, .waitingForBluetooth: "antenna.radiowaves.left.and.right"
+        case .discovered: "checkmark.circle.fill"
+        case .poweredOff, .unauthorized, .unsupported, .resetting, .unavailable: "exclamationmark.triangle.fill"
+        default: "info.circle"
+        }
     }
 
-    private func loadDogs() async { isLoading = true; loadError = nil; defer { isLoading = false }; guard let client = SupabaseConfiguration.client else { loadError = "Sunucu bağlantısı yapılandırılmadı."; return }; do { dogs = try await SupabaseDogRepository(client: client).activeDogs(); scanner = MockBluetoothScanner(scanCandidates: dogs) } catch { loadError = "Aktif köpekler alınamadı. Lütfen tekrar deneyin." } }
-    private func startScan() { guard let scanner else { return }; detected = []; isScanning = true; scanner.onDetection = { found in Task { @MainActor in self.detected = found; self.isScanning = false } }; scanner.startScanning() }
+    private var memberStatusMessage: String {
+        if !resolvedDogs.isEmpty {
+            return "Köpeği seçerek konum bilgisini güncelleyebilirsiniz."
+        }
+        if !detected.isEmpty {
+            return "Eşleşen köpek bilgisi yükleniyor…"
+        }
+        return scanState.message
+    }
+
+    private var emptyStateTitle: String {
+        if mappingError != nil || (!detected.isEmpty && !scanState.isScanning) {
+            return "Eşleşen etkin köpek bulunamadı"
+        }
+        return scanState == .noCompatibleCollarFound ? "Uyumlu tasma bulunamadı" : "Henüz tasma algılanmadı"
+    }
+
+    private var emptyStateDescription: String {
+        switch scanState {
+        case .poweredOff, .unauthorized, .unsupported, .resetting, .unavailable: scanState.message
+        case .noCompatibleCollarFound: "Tasmayı açın, iPhone'a yaklaştırın ve tekrar tarayın."
+        default: mappingError ?? "Tarama başlattığınızda eşleşen köpek burada görünür."
+        }
+    }
+
+    private func dogResultButton(_ dog: Dog) -> some View {
+        Button {
+            Task { await updateLocationAndOpenProfile(for: dog) }
+        } label: {
+            CampusSurfaceCard {
+                HStack(spacing: 13) {
+                    DogPhotoView(url: dog.photoURL, size: 54)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(dog.name).font(.headline).foregroundStyle(CampusPalette.dark)
+                        Text(updatingDogID == dog.id ? "Konum güncelleniyor…" : "Konumunu güncelle")
+                            .font(.caption)
+                            .foregroundStyle(CampusPalette.muted)
+                    }
+                    Spacer(minLength: 0)
+                    if updatingDogID == dog.id {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(CampusPalette.muted)
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(updatingDogID != nil)
+    }
+
+    private func configureScannerIfNeeded() {
+        guard scanner == nil else { return }
+        let realScanner = CoreBluetoothScanner()
+        realScanner.onDetection = { found in
+            Task { @MainActor in
+                detected = found
+                resolveDetectedCollars(found)
+            }
+        }
+        realScanner.onStateChange = { newState in
+            Task { @MainActor in scanState = newState }
+        }
+        scanner = realScanner
+    }
+
+    private func startScan() {
+        configureScannerIfNeeded()
+        detected = []
+        resolvedDogs = []
+        resolvingAdvertisementIdentifiers = []
+        resolvedAdvertisementIdentifiers = []
+        mappingError = nil
+        locationUpdateError = nil
+        scanner?.startScanning()
+    }
+
+    @MainActor
+    private func resolveDetectedCollars(_ collars: [DetectedCollar]) {
+        for collar in collars where !resolvingAdvertisementIdentifiers.contains(collar.advertisementIdentifier) && !resolvedAdvertisementIdentifiers.contains(collar.advertisementIdentifier) {
+            resolvingAdvertisementIdentifiers.insert(collar.advertisementIdentifier)
+            Task { await resolveDog(for: collar.advertisementIdentifier) }
+        }
+    }
+
+    @MainActor
+    private func resolveDog(for advertisementIdentifier: String) async {
+        defer {
+            resolvingAdvertisementIdentifiers.remove(advertisementIdentifier)
+            resolvedAdvertisementIdentifiers.insert(advertisementIdentifier)
+        }
+        guard let client = SupabaseConfiguration.client else {
+            mappingError = "Köpek eşleştirmesi için sunucu bağlantısı yapılandırılmadı."
+            return
+        }
+        do {
+            guard let publicDog = try await SupabasePawLinkDogRepository(client: client).publicDog(for: advertisementIdentifier) else {
+                mappingError = "Bu tasma için etkin bir köpek ataması bulunamadı."
+                return
+            }
+            let dogs = try await SupabaseDogRepository(client: client).activeDogs()
+            guard let dog = dogs.first(where: { $0.id == publicDog.dogId }) else {
+                mappingError = "Eşleşen köpek bilgisi güncel değil. Lütfen tekrar deneyin."
+                return
+            }
+            if !resolvedDogs.contains(where: { $0.id == dog.id }) {
+                resolvedDogs.append(dog)
+            }
+            mappingError = nil
+        } catch {
+            mappingError = "Köpek eşleştirmesi alınamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."
+        }
+    }
+
+    @MainActor
+    private func updateLocationAndOpenProfile(for dog: Dog) async {
+        guard updatingDogID == nil else { return }
+        updatingDogID = dog.id
+        locationUpdateError = nil
+        defer { updatingDogID = nil }
+        do {
+            let coordinate = try await locationProvider.currentLocation()
+            guard let client = SupabaseConfiguration.client else {
+                locationUpdateError = "Sunucu bağlantısı yapılandırılmadı."
+                return
+            }
+            try await SupabaseDogLocationRepository(client: client).updateLocation(
+                for: dog.id,
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude
+            )
+            navigatedDog = dog
+        } catch let locationError as LocalizedError {
+            locationUpdateError = locationError.errorDescription ?? "Konum alınamadı."
+        } catch {
+            locationUpdateError = "Konum kaydedilemedi. İnternet bağlantınızı kontrol edip tekrar deneyin."
+        }
+    }
 }
 
 struct DogLocationUpdateView: View {
