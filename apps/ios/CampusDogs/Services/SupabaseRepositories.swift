@@ -9,12 +9,18 @@ protocol HealthRecordRepository { func publicHealthRecords(for dogID: UUID) asyn
 protocol AnnouncementRepository { func publishedAnnouncements() async throws -> [DatabaseAnnouncement] }
 protocol MemberReportRepository { func submit(_ report: MemberReportInsert) async throws }
 protocol DogLocationRepository { func updateLocation(for dogID: UUID, latitude: Double, longitude: Double) async throws }
+protocol PawLinkDogRepository { func publicDog(for advertisementIdentifier: String) async throws -> PublicPawLinkDog? }
 
 private struct SubmitDogLocationParameters: Encodable {
     let targetDogID: UUID
     let inputLatitude: Double
     let inputLongitude: Double
     enum CodingKeys: String, CodingKey { case targetDogID = "target_dog_id"; case inputLatitude = "input_latitude"; case inputLongitude = "input_longitude" }
+}
+
+private struct ResolvePublicPawLinkDogParameters: Encodable {
+    let inputAdvertisementIdentifier: String
+    enum CodingKeys: String, CodingKey { case inputAdvertisementIdentifier = "input_advertisement_identifier" }
 }
 
 
@@ -63,5 +69,18 @@ final class SupabaseDogLocationRepository: DogLocationRepository {
     }
     func publicLocation(for dogID: UUID) async throws -> DatabaseLocation? {
         try await client.from("dog_locations").select().eq("dog_id", value: dogID.uuidString).maybeSingle().execute().value
+    }
+}
+
+final class SupabasePawLinkDogRepository: PawLinkDogRepository {
+    private let client: SupabaseClient
+    init(client: SupabaseClient) { self.client = client }
+
+    func publicDog(for advertisementIdentifier: String) async throws -> PublicPawLinkDog? {
+        let matches: [PublicPawLinkDog] = try await client.rpc(
+            "resolve_public_pawlink_dog",
+            params: ResolvePublicPawLinkDogParameters(inputAdvertisementIdentifier: advertisementIdentifier)
+        ).execute().value
+        return matches.first
     }
 }

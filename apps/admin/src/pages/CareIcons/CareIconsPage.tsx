@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { adminRepository, type IconRow } from '../../services/adminRepository'
 import recoveryIcon from '../../assets/care-icons/recovery.svg'
@@ -14,11 +14,12 @@ const iconCategories = [
   { key: 'limit_running', title: 'Koşmayı Sınırla' },
   { key: 'special_diet', title: 'Özel Beslenme' },
   { key: 'vision_sensitivity', title: 'Görme Hassasiyeti' },
-  { key: 'hearing_sensitivity', title: 'İşitme Hassasiyeti' },
-  { key: 'regular_checkup', title: 'Düzenli Kontrol' }
+  { key: 'hearing_sensitivity', title: 'İşitme Hassasiyeti' }
 ] as const
 
-function knownCategory(key: string) { return iconCategories.some(category => category.key === key) ? key : 'other' }
+const availableIconKeys = new Set(iconCategories.map(category => category.key))
+
+function knownCategory(key: string) { return iconCategories.some(category => category.key === key) ? key : 'recovery' }
 
 export function CareIconGlyph({ iconKey, size = 28 }: { iconKey: string; size?: number }) {
   const icon = { recovery: recoveryIcon, limit_running: limitRunningIcon, special_diet: specialDietIcon, vision_sensitivity: visionSensitivityIcon, hearing_sensitivity: hearingSensitivityIcon, regular_checkup: regularCheckupIcon, other: otherIcon }[iconKey] ?? otherIcon
@@ -34,15 +35,16 @@ export function CareIconsPage() {
   const [savingAssignments, setSavingAssignments] = useState(false)
   const q = useAsyncData(useCallback(async () => ({ icons: await adminRepository.icons(), dogs: await adminRepository.listDogs() }), []))
   const assignments = useAsyncData(useCallback(() => dogID ? adminRepository.dogIconIds(dogID) : Promise.resolve([]), [dogID]), Boolean(dogID))
+  const availableIcons = useMemo(() => (q.data?.icons ?? []).filter(icon => availableIconKeys.has(icon.icon_key as typeof iconCategories[number]['key'])), [q.data?.icons])
 
-  useEffect(() => { setSelectedIconIDs(assignments.data ?? []) }, [assignments.data])
+  useEffect(() => { setSelectedIconIDs((assignments.data ?? []).filter(id => availableIcons.some(icon => icon.id === id))) }, [assignments.data, availableIcons])
   const selectedDog = q.data?.dogs.find(dog => dog.id === dogID)
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    const category = String(form.get('category'))
-    const iconKey = category === 'other' && edit?.id ? edit.icon_key : category
+    if (!edit) return
+    const iconKey = String(form.get('category'))
     if (q.data?.icons.some(icon => icon.icon_key === iconKey && icon.id !== edit?.id)) {
       setMessage('Bu görsel kategori için zaten bir bakım ikonu var.')
       return
@@ -63,15 +65,15 @@ export function CareIconsPage() {
   }
 
   return <section className="panel care-icons-page">
-    <div className="panel-title"><div><h2>Bakım İkonları</h2><p>Profilde gösterilen bakım bilgilerini yönetin.</p></div>{tab === 'library' && <button onClick={() => setEdit({ id: '', name: '', icon_key: 'recovery', description: '', created_at: '', updated_at: '' })}>+ İkon ekle</button>}</div>
+    <div className="panel-title"><div><h2>Bakım İkonları</h2><p>Profilde gösterilen bakım bilgilerini yönetin.</p></div></div>
     <div className="tabs" role="tablist" aria-label="Bakım ikonları bölümleri"><button role="tab" aria-selected={tab === 'library'} className={tab === 'library' ? 'active' : ''} onClick={() => setTab('library')}>İkon Kütüphanesi</button><button role="tab" aria-selected={tab === 'assignments'} className={tab === 'assignments' ? 'active' : ''} onClick={() => setTab('assignments')}>Köpek Bakım İkonları</button></div>
     {message && <p className="notice">{message}</p>}
     {tab === 'library' ? <>
-      {edit && <form className="form-grid" onSubmit={save}><label>Görünen ad<input name="name" defaultValue={edit.name} required /></label><label>Görsel kategori<select name="category" defaultValue={knownCategory(edit.icon_key)}>{iconCategories.map(category => <option key={category.key} value={category.key}>{category.title}</option>)}{knownCategory(edit.icon_key) === 'other' && <option value="other">Mevcut özel kategori</option>}</select></label><label className="full">Türkçe açıklama<textarea name="description" defaultValue={edit.description} required /></label><div className="form-actions"><button>Kaydet</button><button type="button" className="secondary-button" onClick={() => setEdit(null)}>Vazgeç</button></div></form>}
-      <div className="care-icon-library">{q.data?.icons.map(icon => <article className="row-card care-icon-card" key={icon.id}><CareIconGlyph iconKey={icon.icon_key} /><div><strong>{icon.name}</strong><p>{icon.description}</p></div><button onClick={() => setEdit(icon)}>Düzenle</button></article>)}</div>
+      {edit && <form className="form-grid" onSubmit={save}><label>Görünen ad<input name="name" defaultValue={edit.name} required /></label><label>Görsel kategori<select name="category" defaultValue={knownCategory(edit.icon_key)}>{iconCategories.map(category => <option key={category.key} value={category.key}>{category.title}</option>)}</select></label><label className="full">Türkçe açıklama<textarea name="description" defaultValue={edit.description} required /></label><div className="form-actions"><button>Kaydet</button><button type="button" className="secondary-button" onClick={() => setEdit(null)}>Vazgeç</button></div></form>}
+      <div className="care-icon-library">{availableIcons.map(icon => <article className="row-card care-icon-card" key={icon.id}><CareIconGlyph iconKey={icon.icon_key} /><div><strong>{icon.name}</strong><p>{icon.description}</p></div><button onClick={() => setEdit(icon)}>Düzenle</button></article>)}</div>
     </> : <div className="care-assignment-layout">
       <div className="care-dog-picker"><div className="care-dog-list" aria-label="Köpek seçimi">{q.data?.dogs.map(dog => <button type="button" key={dog.id} className={dog.id === dogID ? 'selected' : ''} onClick={() => setDogID(dog.id)}><strong>{dog.name}</strong><small>{dog.is_active ? 'Aktif' : 'Pasif'}</small></button>)}</div></div>
-      <div className="care-assignment-content">{selectedDog ? <><div className="assignment-heading"><div><h3>{selectedDog.name}</h3><p>Bu köpeğin profilinde gösterilecek ikonları seçin.</p></div><button disabled={savingAssignments || assignments.loading} onClick={() => void saveAssignments()}>{savingAssignments ? 'Kaydediliyor…' : 'Değişiklikleri kaydet'}</button></div>{assignments.loading ? <p className="loading">Bakım ikonları yükleniyor…</p> : <div className="care-icon-choice-grid">{q.data?.icons.map(icon => <label className={selectedIconIDs.includes(icon.id) ? 'selected' : ''} key={icon.id}><input type="checkbox" checked={selectedIconIDs.includes(icon.id)} onChange={() => toggleIcon(icon.id)} /><CareIconGlyph iconKey={icon.icon_key} /><span><strong>{icon.name}</strong><small>{icon.description}</small></span></label>)}</div>}</> : <div className="empty">Atamalarını düzenlemek için bir köpek seçin.</div>}</div>
+      <div className="care-assignment-content">{selectedDog ? <><div className="assignment-heading"><div><h3>{selectedDog.name}</h3><p>Bu köpeğin profilinde gösterilecek ikonları seçin.</p></div><button disabled={savingAssignments || assignments.loading} onClick={() => void saveAssignments()}>{savingAssignments ? 'Kaydediliyor…' : 'Değişiklikleri kaydet'}</button></div>{assignments.loading ? <p className="loading">Bakım ikonları yükleniyor…</p> : <div className="care-icon-choice-grid">{availableIcons.map(icon => <label className={selectedIconIDs.includes(icon.id) ? 'selected' : ''} key={icon.id}><input type="checkbox" checked={selectedIconIDs.includes(icon.id)} onChange={() => toggleIcon(icon.id)} /><CareIconGlyph iconKey={icon.icon_key} /><span><strong>{icon.name}</strong><small>{icon.description}</small></span></label>)}</div>}</> : <div className="empty">Atamalarını düzenlemek için bir köpek seçin.</div>}</div>
     </div>}
   </section>
 }

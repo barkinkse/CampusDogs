@@ -1,422 +1,343 @@
-# Campus Dogs — Merkezi Teknik Proje Bağlamı
+# Campus Dogs — Merkezi Teknik Bağlam ve Devir Belgesi
 
-> **Denetim tarihi:** 7 Kasım 2026
-> **Kapsam:** Yerel kaynak kod, build/manifest dosyaları, Supabase migration ve Edge Function kaynakları, mevcut dokümantasyon ve güvenli yerel derlemeler.
-> Bu denetim Cloud verisi, migration, Storage, Edge Function veya Vercel dağıtımı değiştirmedi. Gizli değerler belgelenmez.
+> **Son kaynak incelemesi:** 9 Kasım 2026
+> **İnceleme kapsamı:** Yerel Git çalışma ağacı, uygulama kaynakları, package manifest/lockfile, Xcode projesi, Supabase migration ve Function kaynakları, ESP32 firmware ve mevcut dokümantasyon.
+> **Değişiklik sınırı:** Bu incelemede uygulama kaynakları değiştirilmedi; yalnız bu belge güncellendi. Çalışma ağacındaki Bluetooth/eşleme değişiklikleri önceden var olan, commitlenmemiş işlerdir ve korunmuştur. Cloud migration, deploy veya veri işlemi yapılmamıştır.
 
-Bu belge, sonraki geliştirici ve AI coding agent için teknik devir kaynağıdır. Durumlar: **DONE** doğrudan doğrulandı; **IMPLEMENTED** kaynakta var ama ilgili Cloud/E2E davranışı doğrulanmadı; **IN PROGRESS** geçici/kısmi; **PLANNED/DEFERRED** uygulanmamış niyet; **BLOCKED** dış yetki/karar bekliyor; **UNKNOWN** kanıt yok.
+Durum sözlüğü: **DONE** doğrudan build/test veya fiziksel kanıtla doğrulandı; **IMPLEMENTED** kaynakta bulunuyor fakat yeterli E2E kanıt yok; **IN PROGRESS** çalışma ağacında tamamlanmamış/uygulanmamış iş; **PLANNED** kodda yok; **BLOCKED** dış sistem veya insan kararı bekliyor; **UNKNOWN** kaynak kanıtı yetersiz.
 
-## 1. Proje özeti, vizyon ve problem
+## 1. Proje özeti
 
-Campus Dogs, kampüsteki köpekler hakkında ortak ve kontrollü bilgi paylaşımı için iki istemcili bir Supabase uygulamasıdır:
+Campus Dogs, üniversite kampüsündeki köpekler için kamuya açık bilgi deneyimini ve idari operasyonları aynı Supabase arka ucunda birleştiren iki istemcili bir üründür.
 
-- `apps/ios`: Hesapsız SwiftUI iPhone uygulaması; aktif köpek profillerini, kamuya açık bakım/sağlık bilgisini, duyuruları ve son kaydedilen konumu gösterir; anonim gözlem bildirimi iletir.
-- `apps/admin`: Supabase ile giriş yapan yöneticilerin köpek, fotoğraf, sağlık kaydı, bakım ikonu, tasma kaydı, duyuru ve gözlem bildirimlerini yönettiği React SPA.
-- `supabase`: PostgreSQL şeması, RLS, Storage policy'leri, geliştirme seed'i ve Deno Edge Function kaynakları.
+- `apps/ios`: Hesapsız üye uygulaması; aktif köpek profili, kamuya açık bakım/sağlık verisi, duyuru, son kaydedilen konum, anonim gözlem bildirimi ve PawLink BLE keşfi sunar.
+- `apps/admin`: Kimliği doğrulanmış yönetici SPA’sı; köpek, fotoğraf, sağlık kaydı, bakım ikonu, tasma-atama, rapor, duyuru ve son konum operasyonlarını yönetir.
+- `supabase`: PostgreSQL şeması, RLS, Storage policy kaynakları, geliştirme seed’i ve Deno Edge Function kaynaklarıdır.
+- Kök dizindeki `tasma.ino` fiziksel tasma peripheral firmware’i, `PAWLINK_MASTER_SUPABASE.ino` ise tasma ile Supabase arasında çalışan ESP32 merkezi firmware’idir. Firmware bu proje görevi için salt okunur kabul edilmelidir.
 
-Ürün; sağlık/bakım uyarısı, duyuru ve gözlem bilgisinin dağınık kalmasını azaltmayı; üyelerin gözlemlerini yönetim ekibine ulaştırmayı; kamuya açık bilgi ile özel yönetim verisini ayırmayı amaçlar. Gerçek BLE tasma iletişimi ve sürekli gerçek zamanlı takip mevcut ürün değildir.
+## 2. Ürün vizyonu, problem ve kullanıcılar
 
-## 2. Hedef kullanıcılar ve kullanım senaryoları
+Ürün, kampüs köpekleriyle ilgili sağlık/bakım uyarılarını, duyuruları ve gözlemleri kontrollü biçimde görünür kılmayı; özel yönetim verisini kamu verisinden ayırmayı amaçlar. Harita verisi canlı takip değil, `dog_locations` tablosundaki son kaydedilen noktadır.
 
-| Kullanıcı | Amaç | Yetki sınırı |
+| Kullanıcı | Temel yolculuk | Yetki sınırı |
 | --- | --- | --- |
-| Anonim üye/ziyaretçi | Köpeği tanımak, bakım uyarısı/duyuru görmek, gözlem bildirmek | Hesap yok; yalnızca RLS ile açık verileri okur; admin notu, özel sağlık kaydı ve rapor geçmişi yoktur. |
-| Normal yönetici | Operasyonel veriyi yönetmek | Supabase Auth oturumu, `is_admin()` ve RLS gerekir. |
-| Süper yönetici | Gelecekte/Function üzerinden normal admin oluşturmak | `is_super_admin()` gerekir; güncel panelde bu iş için UI/route yoktur. |
-| Bluetooth geliştiricisi | Gerçek tasma protokolünü eklemek | Mevcut mock scan veya telefon GPS'i tasma doğrulaması değildir. |
+| Anonim üye | Aktif köpekleri inceler, kamu sağlık/bakım bilgisini ve duyuruları okur, gözlem bildirir; BLE’de bulunan tasmanın eşleştiği köpeği seçip telefon konumunu tek seferlik günceller. | Auth yok; RLS ile yalnız public veri ve izinli RPC. |
+| Normal yönetici | Köpek/sağlık/ikon/tasma/rapor/duyuru yönetir. | Supabase Auth + `is_admin()` + RLS. |
+| Süper yönetici | `create-admin` Edge Function üzerinden normal yönetici oluşturabilir. | `is_super_admin()` gerekli; web panelinde bu çağrı için görünür bir sayfa yok. |
+| Donanım geliştiricisi | PawLink firmware’ini sürdürür. | C++ firmware’i iOS uygulamasınca değiştirilmez. |
 
-## 3. Özellik durumu
+## 3. Ürün özellikleri ve gerçek durum
 
-| Özellik | İş amacı | Durum | Kaynak kanıtı / sınır |
-| --- | --- | --- | --- |
-| Aktif köpek listesi ve profil | Üyeyi bilgilendirmek | IMPLEMENTED | `DogsView`, `DogDetailView`, `SupabaseDogRepository.activeDogs()`. |
-| Dinamik yaş | Doğum tarihini yıl/ay olarak sunmak | IMPLEMENTED | `ProfileAgeMetadataView`; takvim tabanlı hesap, her 24 saatte yenileme. |
-| Public sağlık geçmişi | Üyelere seçili sağlık kaydını göstermek | IMPLEMENTED | `HealthHistorySection` ve `publicHealthRecords(for:)`; E2E UI testi yok. |
-| Bakım ikonları | Yaklaşım/bakım uyarısı | IMPLEMENTED | Altı standart anahtar + `other` SVG/PDF asset fallback. |
-| Anonim gözlem bildirimi | Üye gözlemini yöneticiye taşımak | IMPLEMENTED | `HealthReportView` → `member_reports`; canlı insert test edilmedi. |
-| Duyurular | Yönetici mesajlarını yayınlamak | IMPLEMENTED | iOS yalnız `is_published=true` okur. |
-| Son konum haritası | Son kaydedilen noktayı göstermek | IMPLEMENTED | iOS MapKit, web OSM; sürekli takip değildir. |
-| Telefon konumunu tek seferde yayınlama | Demo akışında son konumu güncellemek | IMPLEMENTED, güvenlik kararı gerekli | `OneShotLocationProvider` → RPC; canlı write test edilmedi. |
-| Bluetooth taraması | Yakındaki tasma/köpek bulmak | IN PROGRESS / simülasyon | `MockBluetoothScanner` çalışır, `CoreBluetoothScanner` boştur. |
-| Köpek/fotoğraf CRUD | Yönetim operasyonu | IMPLEMENTED | Güvenli upload/değiştirme sırası var; admin Cloud write test edilmedi. |
-| Sağlık, tasma, ikon, rapor yönetimi | Operasyon yönetimi | IMPLEMENTED | İlgili admin sayfaları var; role matrix test edilmedi. |
-| Admin oluşturma | Süper admin yönetimi | IN PROGRESS | `create-admin` source var; React UI çağırmıyor, deploy UNKNOWN. |
+| Özellik | Gerçek uygulama | Durum |
+| --- | --- | --- |
+| Aktif köpek listesi/profili | `SupabaseDogRepository.activeDogs()` aktif köpek, ikon ve son konumu birleştirir; `DogsView`/`DogDetailView` görüntüler. | IMPLEMENTED |
+| Dinamik yaş | `ProfileAgeMetadataView` doğum tarihinden takvim tabanlı yıl/ay hesaplar. | IMPLEMENTED |
+| Kamu sağlık geçmişi | `HealthHistorySection` yalnız `is_public=true` kayıtları okur. | IMPLEMENTED |
+| Bakım ikonları | Admin SVG, iOS PDF asset’leri ve `icon_key` eşlemesi kullanılır. | IMPLEMENTED |
+| Anonim gözlem bildirimi | `HealthReportView` → `member_reports` insert; fotoğraf yok, açıklama sınırı 4000. | IMPLEMENTED; canlı insert doğrulanmadı |
+| Duyurular | iOS yalnız yayınlanmış kayıtları okur; admin yayınlar/yayından kaldırır. | IMPLEMENTED |
+| Son konum haritası | iOS MapKit ve web OSM, son kayıtlı koordinatı gösterir. | IMPLEMENTED; canlı veri doğrulaması sınırlı |
+| Köpek/fotoğraf CRUD | Admin `DogsPage`/`adminRepository`; upload → DB path → eski object cleanup sırası. | IMPLEMENTED; role/Storage E2E eksik |
+| Sağlık/tasma/ikon/rapor/duyuru yönetimi | İlgili admin sayfaları ve repository metotları var. | IMPLEMENTED; Cloud role matrix eksik |
+| Gerçek BLE keşfi | `CoreBluetoothScanner`, firmware’in `0xFF 0xFF + DOG-*` manufacturer data biçimini ayrıştırır. Kullanıcı tarafından fiziksel iPhone’da keşif doğrulandı. | DONE (keşif) |
+| BLE → köpek → telefon konumu | Çalışma ağacında yeni public RPC migration + iOS UI/repository kodu var; migration Cloud’a uygulanmadı. | IN PROGRESS / BLOCKED |
+| Admin oluşturma | Güvenli CORS ve master-admin kontrolü olan `create-admin` kaynakta var; panel UI çağrısı yok. | IMPLEMENTED; deploy UNKNOWN |
 
 ## 4. İşlevsel ve işlevsel olmayan gereksinimler
 
-### İşlevsel gereksinimler
+Temel işlevsel gereksinimler: aktif köpeklerin görünmesi; kamu bakım/sağlık ayrımı; admin CRUD; anon gözlem bildirimi; duyuru yayını; collar envanter/ataması; son-konum gösterimi; PawLink keşfi ve yalnız doğrulanmış eşleme varsa telefon GPS ile konum güncellemesidir.
 
-- Aktif köpekler üyeye görünmeli; pasif köpekler genel listeden gizlenmelidir.
-- Köpek profilinde kamuya açık sağlık durumu, bakım metni, yaş ve atanmış ikonlar görünmelidir.
-- Yönetici köpek ekleyebilmeli/düzenleyebilmeli, fotoğraf yönetebilmeli ve köpeği pasife alabilmelidir.
-- Yönetici sağlık geçmişi ekleyebilmeli/düzenleyebilmeli/silebilmeli ve `is_public` seçebilmelidir.
-- Üye, aktif köpek için kimlik toplamadan metin bildirim gönderebilmelidir.
-- Yönetici raporu `new`, `reviewing`, `resolved`, `dismissed` olarak güncelleyebilmeli ve çözüm notu ekleyebilmelidir.
-- Yönetici duyuru oluşturabilmeli, yayımlayabilmeli/yayından kaldırabilmeli ve kalıcı silebilmelidir.
-- Kayıt varsa son konum ve zaman iOS/web haritalarında gösterilmelidir.
-
-### İşlevsel olmayan gereksinimler
-
-| Gereksinim | Mevcut yaklaşım | Sınır |
-| --- | --- | --- |
-| Yetkilendirme | Supabase Auth + admin RPC + RLS | Gerçek admin/non-admin Cloud matrisi doğrulanmadı. |
-| Gizli anahtar yönetimi | Publishable key istemcide; service role Function environment'ta | Local config değerleri belgelenmez/commitlenmez. |
-| Kullanıcı hataları | Loading/error/empty state, Türkçe genel hata mesajları | Merkezi telemetry yok. |
-| Veri bütünlüğü | UUID, FK, enum, check, unique index, trigger | Cloud migration uygulanma durumu UNKNOWN. |
-| Ölçek/performance | Küçük veri için ekran bazlı fetch | Paging, shared cache, offline queue, performance izleme yok. |
+İşlevsel olmayan hedefler: Türkçe hata/boş/yükleme durumları, RLS-first yetkilendirme, istemcide yalnız publishable key, özel sağlık/notların kapalı kalması, iOS 17+ desteği, mobil web kullanılabilirliği ve gerçek zamanlı takip iddiasından kaçınmadır. Pagination, offline destek, merkezi cache, telemetry, rate limiting ve CI henüz yoktur.
 
 ## 5. Depo yapısı ve Git durumu
 
 ```text
 campus-dogs/
-├── apps/
-│   ├── admin/                  React + TypeScript + Vite SPA
-│   │   ├── src/app/            Route ağacı ve route guard
-│   │   ├── src/pages/          Yönetim sayfaları
-│   │   ├── src/services/       Supabase client/repository
-│   │   └── src/assets/         Care icon SVG'leri
-│   └── ios/                    SwiftUI iPhone uygulaması
-│       ├── CampusDogs/         App, Core, Features, Models, Services, UI, Assets
-│       ├── CampusDogs.xcodeproj/
-│       └── Config/             xcconfig kaynakları
+├── apps/admin/                  React 19 + TypeScript + Vite yönetim SPA’sı
+├── apps/ios/                    SwiftUI iPhone uygulaması ve Xcode projesi
 ├── supabase/
-│   ├── migrations/             001–006 SQL sürümleri
-│   ├── functions/              Deno Edge Function kaynakları
-│   └── seed.sql                Tekrarlanabilir dev fixture'ı
-├── docs/                       Ürün, güvenlik, test ve kullanım belgeleri
-└── README.md
+│   ├── migrations/              001–006 uygulanacak kaynaklar + yeni 007 bekleyen migration
+│   ├── functions/               create-admin ve invite-admin Deno kaynakları
+│   ├── seed.sql                 tekrarlanabilir development fixture’ı
+│   └── config.toml              yerel CLI portları
+├── docs/                        ürün, güvenlik, kullanım, denetim ve tasarım belgeleri
+├── tasma.ino                    PawLink tasma ESP32 peripheral firmware’i
+└── PAWLINK_MASTER_SUPABASE.ino  ESP32 central/Supabase köprü firmware’i
 ```
 
-`dist`, `node_modules`, Xcode kullanıcı verileri ve `.temp` üretilmiş/yerel artifakttır. `.gitignore`, `.env.local` ve `apps/ios/Config/Supabase.xcconfig` değerlerini izlem dışı tutar.
+İnceleme anında dal `feature/bluetooth-dog-location-flow` idi. Son commitler `01dc917 Add files via upload` ve `36f49d2 Initial commit: Campus Dogs application` idi. Çalışma ağacında iOS BLE/eşleme dosyaları ve `202611040007_resolve_public_pawlink_dog.sql` değişmiş/izlenmemişti; bunlar bu denetimde korunmuştur. Commit, stage, reset veya push yapılmadı.
 
-Çalışma alanında veya iki üst dizinde `.git` dizini bulunmadı. Bu nedenle branch, commit geçmişi, kullanıcı değişiklikleri ve working-tree durumu **UNKNOWN** durumundadır.
+## 6. Teknoloji yığını ve bağımlılık özeti
 
-## 6. Teknoloji yığını ve bağımlılıklar
-
-| Katman | Doğrulanabilir teknoloji/sürüm | Kullanım |
+| Katman | Doğrulanmış sürüm/kaynak | Kullanım |
 | --- | --- | --- |
-| Web UI | React manifest `^19.1.1`; lockfile `19.3.1` | `apps/admin/src` SPA. |
-| Web routing | `react-router-dom` manifest `^7.8.2`; lockfile `7.18.5` | `App.tsx`, `AdminLayout`. |
-| Web dil/build | TypeScript manifest `^5.9.2`/lockfile `5.9.3`; Vite manifest `^7.1.3`/buildte `7.3.7` | Strict TS build ve bundle. |
-| Web backend SDK | `@supabase/supabase-js` manifest `^2.57.4`; lockfile `2.118.0` | Auth, PostgREST, Storage. |
-| iOS | Swift 5, SwiftUI, iOS 17.0 target | Native member app. |
-| iOS backend SDK | `supabase-swift` `2.55.6` | `Package.resolved`; PostgREST/RPC/Storage URL. |
-| Apple framework | MapKit, CoreLocation, CoreBluetooth | Map, one-shot location, mock/protocol boundary. |
-| Backend | Supabase / PostgreSQL | Database, Auth, Storage, Edge Function. |
-| Function runtime | Deno + ESM Supabase JS `@2` | `create-admin`, `invite-admin`. |
-| Harita | MapKit; OpenStreetMap tiles | iOS map; web `DogMapPage`. |
-| Web deploy adayı | Vercel | Sadece SPA rewrite tanımlı, live deployment UNKNOWN. |
+| Web | React manifest `^19.1.1`, lockfile `19.3.1`; React Router manifest `^7.8.2`, lockfile `7.18.5` | Admin SPA, route ve navigation. |
+| Web build | TypeScript manifest `^5.9.2`, Vite manifest `^7.1.3`/build `7.3.7` | `tsc -b`, Vite production bundle. |
+| Web SDK | `@supabase/supabase-js` manifest `^2.57.4`, lockfile `2.118.0` | Auth, PostgREST, Storage, RPC. |
+| iOS | Swift/SwiftUI, deployment target iOS 17.0 | Üye uygulaması. |
+| iOS SDK | `supabase-swift` `2.55.6` (`Package.resolved`) | PostgREST, RPC, Storage public URL. |
+| Apple çerçeveleri | CoreBluetooth, CoreLocation, MapKit | BLE tarama, tek koordinat, harita. |
+| Backend | Supabase PostgreSQL/Auth/Storage/Edge Functions | Veri, yetki, dosya, Function. |
+| Function | Deno + `@supabase/supabase-js@2` ESM | Admin provisioning. |
+| Harita | MapKit ve OpenStreetMap tile URL | iOS/web son konum. |
+| Deploy adayı | `apps/admin/vercel.json` | SPA rewrite var; canlı Vercel deploy UNKNOWN. |
 
-Admin tarafında form/UI/state management için ek framework yok; React local state, CSS ve `useAsyncData` kullanılır. iOS lockfile; `swift-crypto`, `swift-clocks`, `swift-http-types`, `swift-asn1`, `swift-concurrency-extras`, `swift-issue-reporting` ve `xctest-dynamic-overlay` gibi transitif paketleri gösterir. Bağımlılık güvenlik güncelliği bu denetimde dış kaynakla doğrulanmadı.
+Admin tarafında bağımsız form/cache/state kütüphanesi yoktur; React `useState`, `useAsyncData` ve CSS kullanılır. iOS lockfile’daki `swift-crypto`, `swift-clocks`, `swift-asn1` vb. supabase-swift transitif bağımlılıklarıdır. Dependency güncelliği dış kaynak üzerinden denetlenmedi.
 
-## 7. Sistem mimarisi
+## 7. Sistem mimarisi ve desenler
 
 ```mermaid
 flowchart LR
-    Member[Anonim üye] --> IOS[iOS SwiftUI]
-    Admin[Yetkili yönetici] --> WEB[React/Vite SPA]
-    IOS -->|publishable key; PostgREST/RPC| SB[Supabase]
-    WEB -->|JWT; PostgREST/Storage| SB
-    SB --> DB[(PostgreSQL + RLS)]
-    SB --> AUTH[Supabase Auth]
-    SB --> STORAGE[Storage]
-    WEB -. UI çağrısı yok .-> FUNC[create-admin Edge Function]
-    FUNC -->|environment service role| AUTH
-    IOS --> MAPKIT[Apple MapKit]
-    WEB --> OSM[OpenStreetMap tiles]
+  M[Anonim üye] --> IOS[SwiftUI iOS]
+  A[Yönetici] --> WEB[React/Vite SPA]
+  IOS -->|publishable key; PostgREST/RPC| SB[Supabase]
+  WEB -->|JWT; PostgREST/Auth/Storage| SB
+  SB --> DB[(PostgreSQL + RLS)]
+  SB --> ST[Storage]
+  SB --> AU[Auth]
+  WEB -->|master-admin only| CA[create-admin Function]
+  CA -->|service role environment| AU
+  C[PawLink collar] -->|BLE advertising| IOS
+  MASTER[ESP32 master] -->|BLE central write| C
+  MASTER -->|device-key HTTP| HW[hardware Function endpoint]
 ```
 
-Özel REST controller/API sunucusu yoktur; istemciler Supabase yüzeylerini doğrudan kullanır. Frontend guard yalnızca UX kontrolüdür; gerçek yetki sınırı RLS ve Storage policy'leridir.
+Özel REST sunucusu yoktur. İstemciler Supabase’e doğrudan erişir; gerçek yetki katmanı RLS/Storage policy’dir, web route guard sadece UX katmanıdır. iOS DTO/repository ayrımı kullanır; admin `adminRepository.ts` veri erişimini merkezileştirir. Ekran-local state tercih edilmiştir; global cache/store yoktur.
 
-## 8. Mimari desenler ve tasarım kararları
+Önemli tasarım kararları:
 
-| Karar | Uygulama | Etki |
-| --- | --- | --- |
-| Tek shared backend | iOS ve web aynı Supabase projesine bağlanır | Kamu ve yönetim deneyimi ayrılır, veri merkezi kalır. |
-| RLS-first | SQL policy + `is_admin()`/`is_super_admin()` | UI gizleme yetki yerine geçmez. |
-| iOS DTO/repository | `DatabaseModels.swift`, `SupabaseRepositories.swift` | SwiftUI ekranları sorgu ayrıntısından ayrılır. |
-| Web repository | `adminRepository.ts` | DB/Storage çağrıları sayfalardan merkezileşir; dosya büyüktür. |
-| Ekran-local state | SwiftUI `@State`; React `useState` + `useAsyncData` | Küçük uygulama için basit; shared cache yok. |
-| Son konum modeli | `dog_locations.dog_id` PK + RPC upsert | Tarihçe değil, köpek başına tek son nokta. |
-| Güvenli fotoğraf replacement | DB satırı → upload → DB `photo_path` → eski object cleanup | Eski fotoğrafın erken silinmesini önler. |
-| Mock sınırı | `BluetoothScanner` protocol + mock + boş core scanner | Gerçek hardware eklenene kadar izolasyon sağlar. |
+- `dog_locations` köpek başına tek satırlı “last known location” upsert modelidir, tarihçe/telemetri değildir.
+- Fotoğraf değiştirme sırası eski görselin yanlışlıkla erken silinmesini önler.
+- Care icon anahtarları iOS/admin arasında kalıcı sözleşmedir; bilinmeyen anahtar `other`e düşer.
+- BLE kimliği cihaz MAC adresiyle değil firmware manufacturer data içindeki collar ID ile belirlenir.
+- Collar-to-dog ilişkisi üyeye tablo SELECT açılarak değil dar kapsamlı SECURITY DEFINER RPC ile çözülmek üzere tasarlanmıştır; bu RPC henüz Cloud’da değildir.
 
-## 9. Ana modüller ve giriş noktaları
+## 8. Ana modüller ve giriş noktaları
 
 ### Admin
 
 | Dosya | Sorumluluk |
 | --- | --- |
-| `src/main.tsx` | React ve `BrowserRouter` giriş noktası. |
-| `src/app/App.tsx` | `/login` ve korunan Dashboard/Köpekler/Sağlık/Bakım İkonları/Tasmalar/Raporlar/Duyurular/Harita route'ları. |
-| `src/app/ProtectedRoute.tsx` | Session + `rpc('is_admin')` UX kontrolü. |
-| `src/layouts/AdminLayout.tsx` | Desktop sidebar, mobile drawer, logout. |
-| `src/services/supabase.ts` | `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` ile typed client. |
-| `src/services/adminRepository.ts` | Dog/photo, health, care icon, collar, report, announcement, location erişimi. |
-| `src/hooks/useAsyncData.ts` | `data/error/loading/refresh` state hook'u. |
-| `src/types/database.ts` | Elle korunmuş DB/RPC TypeScript sözleşmesi. |
+| `src/main.tsx` | React root, `BrowserRouter`, global/audit CSS. |
+| `src/app/App.tsx` | Login ve korunan dashboard/dogs/health/care-icons/collars/reports/announcements/dog-map route’ları. |
+| `src/app/ProtectedRoute.tsx` | Session + `rpc('is_admin')` ile UX guard. |
+| `src/layouts/AdminLayout.tsx` | Desktop sidebar, mobil drawer, logout. |
+| `src/services/supabase.ts` | `VITE_SUPABASE_URL` ve `VITE_SUPABASE_PUBLISHABLE_KEY` ile typed client. |
+| `src/services/adminRepository.ts` | DB/Storage çağrıları, dog save stage diagnostics, fotoğraf işlemleri. |
+| `src/pages/*` | Her yönetim kullanım senaryosunun ekranı. |
 
 ### iOS
 
 | Dosya | Sorumluluk |
 | --- | --- |
-| `App/CampusDogsApp.swift` | `@main`, NavigationStack, app-home reset, config yoksa güvenli ekran. |
-| `Core/Network/SupabaseConfiguration.swift` | Info.plist üzerinden publishable config okur; eksikse client `nil`. |
-| `Models/DatabaseModels.swift` | Codable DTO/snake_case mapping. |
-| `Models/Dog.swift` | View model, status, mock örnekler. |
-| `Services/SupabaseRepositories.swift` | Dogs, public health, announcement, report, location RPC repository'leri. |
-| `Features/Dogs/DogsViews.swift` | Liste, profil, yaş, ikon, public health, profile location. |
-| `Features/HealthReports/HealthReportView.swift` | Anonim metin raporu. |
-| `Features/Bluetooth/DemoBluetoothView.swift` | Mock scan + one-shot location update. |
-| `Core/Location/OneShotLocationProvider.swift` | CoreLocation izin/tek koordinat/tanı logları. |
-| `Features/Map/CampusMapView.swift` | MapKit son konum haritası. |
-| `UI/CampusDesign.swift` | Palette, ortak UI, care icon asset mapping. |
+| `App/CampusDogsApp.swift` | `@main`, root `NavigationStack`, home reset ve config-yok ekranı. |
+| `Core/Network/SupabaseConfiguration.swift` | Info.plist’ten publishable config alır; eksikte client `nil`. |
+| `Models/DatabaseModels.swift` | Supabase snake_case DTO’ları; çalışma ağacında `PublicPawLinkDog` da vardır. |
+| `Services/SupabaseRepositories.swift` | Dog/health/announcement/report/location repository’leri ve çalışma ağacında PawLink eşleme repository’si. |
+| `Features/Dogs/DogsViews.swift` | Liste, profil, dinamik yaş, bakım/sağlık/konum sekmeleri. |
+| `Features/Bluetooth/DemoBluetoothView.swift` | Gerçek tarama sonucu → eşleme → telefon konumu → Location sekmesi akışı. |
+| `Core/Bluetooth/BluetoothScanner.swift` | `BluetoothScanner`, gerçek `CBCentralManager`, parse/dedup/timeout/state. |
+| `Core/Location/OneShotLocationProvider.swift` | iOS izin ve tek seferlik konum callback’leri. |
 
-### Supabase
-
-| Kaynak | Sorumluluk |
-| --- | --- |
-| `001_initial_schema.sql` | Temel şema, enum, FK/index, trigger, RLS, `is_admin`, `submit_dog_location`. |
-| `002_security_hardening.sql` | Function hardening, immutable note author, active collar constraints. |
-| `003` / `004` | Private report/announcement image şeması ve hardened anonymous upload policy. |
-| `005` / `006` | Süper admin alanı ve public dog-image Storage policy'leri. |
-| `functions/create-admin/index.ts` | Local origin allowlist, master check, server-side admin create. |
-| `functions/invite-admin/index.ts` | Eski/alternatif invite source; SPA tarafından çağrılmaz. |
-
-## 10. Kritik veri ve yürütme akışları
+## 9. Kritik yürütme ve veri akışları
 
 ### Üye köpek profili
 
-1. `DogsView` `SupabaseDogRepository.activeDogs()` çağırır.
-2. Repository aktif `dogs`, `dog_care_icons`, `care_icons`, `dog_locations` verilerini ayrı isteklerle okur.
-3. İlişkileri dog/icon UUID'leri üzerinden bellekte birleştirir; object path varsa `dog-images` public URL üretir.
-4. `DogDetailView` bilgi, bakım uyarısı, ikon, public sağlık ve konum sekmelerini gösterir.
-5. `ProfileAgeMetadataView`, `"Doğum tarihi: YYYY-MM-DD"` değerini takvim hesabıyla yıl/ay biçimine dönüştürür.
-
-**Sınır:** Dört ardışık isteğin biri hata verirse köpek yüklemesi de hata verir; aynı veri birden çok ekranda tekrar okunur.
+`DogsView` → `SupabaseDogRepository.activeDogs()` → `dogs`, `dog_care_icons`, `care_icons`, `dog_locations` ayrı sorguları → bellekte UUID ile birleştirme → `DogDetailView`. Profil konum sekmesi `ProfileLocationSection` ile konumu tekrar okur; bu, son başarılı location write sonrasında yeni değeri görmesini sağlar. Dört sorgudan birinin hatası tüm profil yüklemesini etkiler; cache veya partial result yoktur.
 
 ### Anonim gözlem bildirimi
 
-```mermaid
-sequenceDiagram
-    participant U as Üye
-    participant V as HealthReportView
-    participant R as SupabaseMemberReportRepository
-    participant DB as member_reports + RLS
-    participant A as ReportsPage
-    U->>V: Köpek, kategori, açıklama, önem seçer
-    V->>V: Boş açıklama/4000 karakter kontrolü
-    V->>R: MemberReportInsert
-    R->>DB: insert
-    DB-->>V: başarı veya hata
-    A->>DB: Yönetici olarak okur/günceller
-```
+`HealthReportView` aktif köpekleri yükler, açıklamayı trimler/4000 karaktere sınırlar ve `SupabaseMemberReportRepository.submit()` ile `member_reports` insert eder. RLS yalnız aktif köpeğe izin verir. Kimlik, history, CAPTCHA, dedup veya rate-limit yoktur.
 
-Kategoriler: `Topallama`, `Yaralanma`, `Halsizlik`, `Davranış Değişikliği`, `Diğer`. Severity değerleri `low`, `medium`, `high`; fotoğraf için `image_path:nil` gönderilir. Rapor geçmişi, dedup/cooldown veya üyeye admin durumunu gösterme yoktur.
-
-### Son konum/GPS demo akışı
+### PawLink BLE → köpek → telefon konumu (çalışma ağacı)
 
 ```mermaid
 sequenceDiagram
-    participant U as iOS kullanıcı
-    participant B as BluetoothScanView (mock)
-    participant L as DogLocationUpdateView
-    participant CL as OneShotLocationProvider
-    participant RPC as submit_dog_location
-    participant DB as dog_locations
-    U->>B: Taramayı Başlat
-    B-->>U: Simüle edilmiş en fazla iki köpek
-    U->>L: Konum günceller
-    L->>CL: currentLocation()
-    CL-->>L: Tek koordinat veya hata
-    L->>RPC: dog UUID, lat, lon
-    RPC->>DB: upsert (tek dog_id kaydı)
+  participant U as Üye
+  participant B as BluetoothScanView
+  participant CB as CoreBluetoothScanner
+  participant R as resolve_public_pawlink_dog RPC
+  participant L as OneShotLocationProvider
+  participant W as submit_dog_location RPC
+  U->>B: Taramayı Başlat
+  B->>CB: scanForPeripherals(nil)
+  CB-->>B: 0xFFFF + DOG-* advertisement ID
+  B->>R: advertisement identifier
+  R-->>B: yalnız active dog UUID + name
+  U->>B: Köpek adını seçer
+  B->>L: currentLocation()
+  L-->>B: telefon koordinatı
+  B->>W: dog UUID, latitude, longitude
+  W-->>B: başarı
+  B->>B: DogDetailView(initialSection: .location)
 ```
 
-`MockBluetoothScanner` yaklaşık 700 ms sonra ilk iki aktif köpeği üretir; fiziksel BLE paketi değildir. `OneShotLocationProvider` servis/izin kontrolü, `requestWhenInUseAuthorization()` ve `requestLocation()` kullanır; callback ve `CLError` tanılarını `print` eder. Haritalar yalnız son yazılmış noktayı gösterir. Sürekli takip, background location ve collar telemetry yoktur.
+Firmware kanıtı: `tasma.ino`, BLE server/peripheral olarak service `9f8c1000-6d2b-4baf-9e81-62f4d09c0001` ve writable characteristic `9f8c1001-6d2b-4baf-9e81-62f4d09c0001` oluşturur; advertisement’a service UUID eklemez. Local name tanımlıdır, ancak iOS yetkili eşleme için ona güvenmez. Manufacturer payload `0xFF, 0xFF, DOG_ID` biçimindedir. `PAWLINK_MASTER_SUPABASE.ino` NimBLE central olarak aynı manufacturer data’yı tarar ve collar’a yazar. iOS, service filtresi kullanmadan payload filtreler, aynı ID’yi deduplikasyon anahtarı yapar, 12 saniye sonra taramayı durdurur ve view kaybolunca temizler.
 
-### Köpek/fotoğraf yönetimi
+**Sınır:** Fiziksel BLE keşfi kullanıcı tarafından doğrulandı; database mapping/location write/navigation ancak `007` migration uygulanıp yetkili ortamda test edilince DONE olabilir. Telefon koordinatı collar GPS’i değildir.
 
-`DogsPage.DogForm.submit()` boş doğum tarihini JS `null` yapar; boş string/literal `"null"` DATE alanına gitmez. Fotoğraflı kayıt sırası:
+### Admin dog/fotoğraf akışı
 
-1. `saveDog` ile dog row insert/update.
-2. `uploadDogPhoto` ile `dogs/{dogId}/{randomUUID}.{ext}` object upload.
-3. Yeni path'i `photo_path`e yaz.
-4. Başarılı replacement sonrası eski object'i sil.
+`DogsPage.DogForm.submit()` optional doğum tarihini `null` veya `YYYY-MM-DD` biçiminde gönderir. `adminRepository.saveDog()` row create/update yapar; seçili fotoğraf için upload, `photo_path` referans update ve eski object cleanup sırasını uygular. `dog-save` hataları stage bazlı geliştirici tanısı üretir, kullanıcı genel mesaj alır. Upload sonrası DB referansı başarısızsa yeni object cleanup denenir; eski object korunur.
 
-Referans update başarısızsa yeni object temizlenmeye çalışılır; eski object korunur. Upload başarısızsa yeni dog row kalabilir ve profil üzerinden yeniden deneme yapılabilir. Client JPEG/PNG/WebP ve 5 MB kontrolü yapar; bucket'ın otoriter Dashboard ayarları ve gerçek admin Storage E2E sonucu UNKNOWN.
+### Care icon/tasma akışı
 
-### Care icon ataması
+`CareIconsPage` ortak `care_icons` metadatasını ve `dog_care_icons` M:N ilişkisini yönetir. `setDogIcons()` delete-then-insert yapar ve transaction değildir; insert hatası eski atamaları boş bırakabilir. `CollarsPage` adminlerin hardware/advertisement identifier kaydetmesine, aktif atama yapmasına ve atamayı kaldırmasına izin verir. Bu admin verisi anonim üye tarafından doğrudan okunamaz.
 
-`CareIconsPage` kütüphane/atama sekmelerini kullanır. Web `CareIconGlyph` ve iOS `careIconAsset(_:)` şu anahtarları asset'e eşler: `recovery`, `limit_running`, `special_diet`, `vision_sensitivity`, `hearing_sensitivity`, `regular_checkup`, `other`. Bilinmeyen anahtar recovery'e değil `other`e düşer.
+## 10. Veritabanı mimarisi
 
-`setDogIcons()` önce tüm ilişki satırlarını siler, sonra seçilenleri insert eder. Bu transaction/RPC değildir; insert hata verirse eski atamalar boş kalabilir.
-
-### Sağlık, duyuru, rapor ve tasma
-
-| Modül | Gerçek davranış | Sınır |
+| Tablo | Amaç | Önemli sınır |
 | --- | --- | --- |
-| `HealthPage` | Güncel durum ve geçmiş kayıt; create/edit/delete/public seçimi | Admin E2E yapılmadı. |
-| `ReportsPage` | Sıralama + inline durum/çözüm notu update | Report delete ve member-side status yok. |
-| `AnnouncementsPage` | Create, publish/unpublish, kalıcı delete | Var olan title/body edit UI ve image UI yok. |
-| `CollarsPage` | Kayıt/düzenleme, etkin atama, unassign | Gerçek Bluetooth iletişimi yok. |
-| `DogMapPage` | OSM tile, marker, drag/pinch/wheel, +/- ve co-located visual offset | Tek last-known-location modeli. |
-
-## 11. Veritabanı mimarisi
-
-| Tablo | Amaç | Önemli kural |
-| --- | --- | --- |
-| `admin_users` | Auth user–admin eşlemesi | Auth FK, 005 `is_super_admin`. |
-| `dogs` | Köpek ana kaydı | UUID PK, adı check, nullable date, enum health, `is_active`. |
-| `health_records` | Tarihli sağlık kaydı | `dog_id` FK, `is_public`. |
-| `care_icons` | Paylaşılan ikon metadata | `name` unique, key/açıklama. |
-| `dog_care_icons` | Dog–icon M:N | Bileşik PK. |
-| `dog_locations` | Son nokta | `dog_id` PK, lat/lon check; tarihçe değildir. |
-| `member_reports` | Anonim gözlem | `dog_id` FK, severity/status enum, 1–4000 açıklama. |
-| `admin_notes` | Özel admin notu | Admin author FK, yazar değişmez. |
+| `admin_users` | Auth user–admin eşlemesi | 005 ile `is_super_admin`; auth user FK. |
+| `dogs` | Ana köpek profili | UUID, ad check, health enum, `is_active`. |
+| `collars` | Donanım envanteri | Unique `hardware_identifier`, unique nullable `advertisement_identifier`. |
+| `dog_collar_assignments` | Atama geçmişi | `unassigned_at is null` için aktif atama unique indexleri. |
+| `dog_locations` | Son nokta | `dog_id` PK, koordinat aralığı check; geçmiş değildir. |
+| `health_records` | Sağlık geçmişi | Public/private ayrımı. |
+| `care_icons`, `dog_care_icons` | İkon ve M:N atama | Ortak sözleşme. |
+| `member_reports` | Anonim gözlem | açıklama 1–4000, enum severity/status. |
+| `admin_notes` | Özel notlar | admin-only; author değişmez trigger’ı. |
 | `announcements` | Taslak/yayın | `is_published`, `published_at`, `image_path`. |
-| `collars` | Tasma envanteri | Unique hardware/opsiyonel advertisement ID. |
-| `dog_collar_assignments` | Tasma atama geçmişi | Her dog/collar için tek etkin atama. |
 
-Migration'lar ileri yönlüdür; uygulanmış dosyalar değiştirilmemelidir. Yeni davranış yeni migration ve yetkili review gerektirir. `supabase/seed.sql` yalnız development fixture'ıdır; manuel SQL Editor uygulaması gerekir, gerçek konum/tasma/üye kimliği/credential üretmez. `supabase/care_icon_standardization.sql` da migration değildir: mevcut ikon kayıtlarını altı standart anahtara göre güncellemek/eksik iki kaydı eklemek için hazırlanmış, manuel ve yetkili inceleme gerektiren veri scriptidir.
+Migration geçmişi `202611040001`–`006`dır. Çalışma ağacındaki `202611040007_resolve_public_pawlink_dog.sql`, aktif collar + aktif assignment + aktif dog koşullarını karşılayan tek satırda sadece `dog_id`, `dog_name` döndürür. `SECURITY DEFINER`, explicit `pg_catalog, public` search path, input regex/uzunluk kontrolü, `revoke all` ve yalnız `anon, authenticated` execute grant kullanır. Bu migration yereldir, Cloud’a uygulanmamıştır.
 
-## 12. API ve dış entegrasyonlar
+`supabase/seed.sql` repeatable development verisidir; manuel SQL Editor içindir. Gerçek GPS, Bluetooth hardware ID, üye kimliği veya credential oluşturmaz.
 
-İstemciler özel REST API yerine Supabase PostgREST tabloları, RPC, Storage ve Auth kullanır. Başlıca RPC'ler `is_admin()`, `is_super_admin()` ve `submit_dog_location(target_dog_id, input_latitude, input_longitude)`dir.
+## 11. API ve dış entegrasyonlar
 
-| Function | Davranış | Durum |
+İç HTTP controller yoktur. İstemciler Supabase PostgREST, RPC, Auth ve Storage çağrılarını SDK ile yapar.
+
+| Yüzey | Çağrı/kimlik | Not |
 | --- | --- | --- |
-| `create-admin` | `OPTIONS`u auth/body parse öncesi işler; yalnız `localhost:5173` ve `127.0.0.1:5173` origin allowlisti; caller JWT + `is_super_admin`; environment service-role ile user/create admin row; row insert başarısızsa user delete denemesi | IMPLEMENTED, deploy UNKNOWN; current SPA çağırmaz; production origin allowlistte yok. |
-| `invite-admin` | `is_admin` sonrası email invite ve `admin_users` insert | Unused/deprecated adayı; current SPA çağırmaz, deploy UNKNOWN. |
+| RPC | `is_admin()`, `is_super_admin()` | Web guard ve Function yetkisi; DB RLS asıl otoritedir. |
+| RPC | `submit_dog_location(uuid,double,double)` | Anonim/auth execute; active dog + koordinat aralığı doğrular, source doğrulamaz. |
+| RPC | `resolve_public_pawlink_dog(text)` | 007 uygulanırsa anon/auth eşleme için dar read surface. |
+| Storage | `dog-images`, report/announcement buckets | Policy kaynakları mevcut; Cloud bucket ayarları/deploy ayrı doğrulama gerektirir. |
+| Function | `create-admin` | OPTIONS, explicit local CORS allowlist, caller JWT + `is_super_admin`, Function environment service role. |
+| Function | `invite-admin` | Alternatif eski admin invite yolu; SPA çağırmıyor ve CORS modeli daha zayıf. |
+| Harita | OSM tile endpoint / MapKit | Webde OSM attribution/policy yüksek trafik için ayrı değerlendirilmelidir. |
 
-Web haritası doğrudan OSM tile endpoint'i kullanır. API key, attribution UI veya tile policy yönetimi yoktur; yüksek trafikli üretim kullanımı öncesi OSM kullanım koşulları incelenmelidir.
+Firmware master kaynakta donanım amaçlı bir HTTP endpoint kullanır. iOS bunu çağırmaz; iOS’ta device key veya service role bulunmamalıdır. Firmware kaynağında sabit hassas yapılandırma değişkenleri bulunduğu gözlendi; değerler bu belgede verilmez.
 
-## 13. Kimlik doğrulama ve güvenlik mimarisi
+## 12. Kimlik, yetki ve güvenlik mimarisi
 
-| Kaynak | Anonim | Authenticated non-admin | Admin | Temel DB sınırı |
-| --- | --- | --- | --- | --- |
-| Aktif `dogs` | Okur | Okur | Yönetir | Active veya `is_admin()`. |
-| `health_records` | Public okur | Public okur | Yönetir | Public veya admin. |
-| İkonlar/aktif dog ilişkileri | Okur | Okur | Yönetir | Public select, admin write. |
-| `dog_locations` | Aktif dog için okur | Okur | Yönetir | Active-dog public select. |
-| `member_reports` | Aktif dog için insert | Insert | Yönetir | RLS check, admin manage. |
-| `announcements` | Published okur | Aynı | Yönetir | Published veya admin. |
-| Notes/admin/collar | Yok | Yok | Policy ile | Admin only; note insert author=`auth.uid()`. |
+| Kaynak | Anonim okuma/yazma | Yönetici | Kanıt |
+| --- | --- | --- | --- |
+| Aktif `dogs` | Select | Yönetim | `001_initial_schema.sql` policy. |
+| Public health/ikon/aktif icon ilişkisi | Select | Yönetim | RLS public condition. |
+| `dog_locations` | Aktif dog için Select; location RPC execute | Yönetim | Public select + security definer RPC. |
+| `member_reports` | Aktif dog için Insert | Yönetim | Insert check/admin policy. |
+| `announcements` | Published Select | Yönetim | Published/admin policy. |
+| `collars`, assignments, notes, admin users | Doğrudan erişim yok | Yönetim | Admin-only policy. |
+| PawLink mapping (007) | Sadece dog UUID/name | Tablo yönetimi | Function özel projection döndürür. |
 
-Bu tablo migration kaynaklarından türetilmiştir; hedef Cloud'da policy davranışı ayrı doğrulama gerektirir.
+İstemci publishable key kullanır; service-role yalnız Edge Function environment’ında bulunmalıdır. `ProtectedRoute` güvenlik sınırı değildir; HTTP/RPC tabanlı RLS zorunludur.
 
-### Güvenlik ve reliability bulguları
-
-| Seviye | Bulgu | Kanıt / etkisi |
-| --- | --- | --- |
-| High | Anonim konum bütünlüğü | `submit_dog_location` anon/auth execute edilebilir; sadece koordinat aralığı ve active dog kontrolü yapar. Geçerli fakat sahte koordinat public last location'a yazılabilir. |
-| High | Admin/Storage write Cloud doğrulaması yok | Kaynak doğru görünse bile migration/policy/function deployment hatası release'te çıkar. |
-| Medium | `create-admin` production kullanılabilirliği eksik | Security için explicit allowlist doğru; ancak yalnız local origin kabul eder ve SPA UI çağırmaz. |
-| Medium | Anonim report abuse kontrolü yok | Rate limit, CAPTCHA, dedup ve abuse monitoring yok. |
-| Medium | Observability sınırlı | Generic hata mesajı; merkezi request ID/log/metric/alert yok. Location yalnız console `print`. |
-| Low | İki admin Function modeli | `invite-admin`/`create-admin` farklı model/CORS yaklaşımı; unused function deploy yüzeyi artırır. |
-| Informational | Publishable key | İstemcide bulunması tasarıma uygundur; service-role client'a taşınmamıştır. |
-
-## 14. Konfigürasyon, build ve test
+## 13. Konfigürasyon, build, çalıştırma ve deploy
 
 | Konum | Değişken | Amaç |
 | --- | --- | --- |
 | `apps/admin/.env.local` | `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | Web client. |
-| `apps/ios/Config/Supabase.xcconfig` | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Info.plist build expansion. |
-| Edge Function environment | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Sadece Deno Function. |
+| `apps/ios/Config/Supabase.xcconfig` | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Build-time Info.plist expansion. |
+| Edge Function environment | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Server-side admin provisioning. |
 
 ```sh
 cd apps/admin && npm run dev
 cd apps/admin && npm run build
+
 xcodebuild -project apps/ios/CampusDogs.xcodeproj -scheme CampusDogs \
   -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 16,OS=18.6' \
   -derivedDataPath /tmp/CampusDogsAuditDerivedData build
+
+# Yalnız insan onayıyla; otomatik uygulanmadı.
+supabase migration list
+supabase db push
 ```
 
-### Bu denetimde gerçek sonuçlar
+`supabase/config.toml` sadece local portları (`54321`, `54322`) ve proje tanımını içerir. Docker/Compose, GitHub Actions/başka CI, TestFlight/App Store veya production observability pipeline kanıtı bulunmadı. Vercel yapılandırması SPA fallback’idir; deployment durumu UNKNOWN.
 
-| Kontrol | Sonuç |
-| --- | --- |
-| Salt-okunur repository/migration/function/docs incelemesi | Passed |
-| Git metadata probe | `.git` yok; branch/history/status unavailable. |
-| `apps/admin`: `npm run build` | Passed. `tsc -b && vite build` başarılı; minify sonrası `539.22 kB` JS chunk için 500 kB Vite uyarısı. |
-| iOS Debug Simulator build | Passed. iPhone 16 / iOS 18.6 hedefiyle `BUILD SUCCEEDED`. |
-| Unit/integration/E2E tests | Not executed / mevcut değil. Test target, test script, lint, formatter, CI workflow bulunmadı. |
-| Cloud read/write/RLS, role matrix, Storage, RPC write, Function/Vercel deploy | Not executed. |
+## 14. Test stratejisi ve doğrulanmış sonuçlar
 
-Build başarısı, canlı Cloud yetkilerinin veya tüm UI kullanıcı yolculuklarının doğrulandığı anlamına gelmez.
+| Kontrol | Sonuç | Kanıt/sınır |
+| --- | --- | --- |
+| `apps/admin: npm run build` | PASSED | 9 Kasım 2026; 108 module, Vite build başarılı. Büyük chunk/code-split öneri uyarısı var. |
+| iOS Debug Simulator build | PASSED | 9 Kasım 2026; iPhone 16 / iOS 18.6, `BUILD SUCCEEDED`. AppIntents metadata uyarısı bağımlılık yokluğu nedeniyle non-blocking. |
+| PawLink payload fixture kontrolü | PASSED (önceki BLE işi) | `DOG-001`, gelecekteki `DOG-*`, yanlış prefix/format ayrıştırıcı denemeleri. |
+| Fiziksel BLE keşfi | PASSED (kullanıcı beyanı) | iPhone + gerçek collar ile keşif doğrulandı; simulator bunu kanıtlamaz. |
+| Unit/integration/E2E target | NOT PRESENT / NOT EXECUTED | Xcode test target, admin test script, CI workflow bulunmadı. |
+| Local `supabase db lint` | NOT VERIFIED | Local DB `127.0.0.1:54322` çalışmıyor; Cloud’a bağlanılmadı. |
+| Cloud RLS/Storage/role/function/migration | NOT EXECUTED | Yetkili Cloud ortamı gerekir. |
+| BLE→dog→GPS→profile flow | NOT VERIFIED | 007 uygulanmadan uçtan uca test edilemez. |
 
-## 15. Deployment, logging ve operasyon
+## 15. Logging, hata yönetimi ve reliability
 
-- `apps/admin/vercel.json` bütün route'ları `/index.html`e yönlendirir; Vercel domain/deployment/current commit eşleşmesi UNKNOWN.
-- `supabase/config.toml` local CLI portlarını ve `project_id = "campus-dogs"` tanımlar; Cloud state'i kanıtlamaz.
-- Dockerfile/Compose, CI/CD, merkezi log/trace/metric/alert bulunmadı.
-- iOS otomatik signing, iOS 17 target, AppIcon asset seti ve xcconfig config içerir; App Store/TestFlight release pipeline kanıtı yoktur.
-- Webde dog-save failure ayrıntısı dev console'a sınırlı yazılır; iOS ekranları generic hata state'i gösterir. `OneShotLocationProvider` hassas bilgiyi üretim telemetry'ye göndermeden console tanısı yapar.
+Admin repository, dog save işlemlerinde `dog-create`, `dog-update`, `photo-upload`, `photo-reference`, `photo-delete` stage tanısı taşır; kullanıcıya genel hata sunar. iOS ekranları genel Türkçe hata/boş/yükleme durumları kullanır. `OneShotLocationProvider`, authorization, CoreLocation error domain/code, accuracy/timestamp ve koordinatı console’a yazan tanı logları içerir; merkezi telemetry yoktur.
 
-## 16. Geliştirme durumu, çelişkiler ve roadmap
+BLE scanner state’leri powered off, unauthorized, unsupported, resetting, unavailable, scanning, discovery, stop ve timeout/no-match durumlarını kapsar. Kullanıcı ekranından teknik collar ID/RSSI gösterilmez; bunlar yalnız uygulama içi güvenli mapping için tutulur.
+
+## 16. Güncel geliştirme durumu, çelişkiler ve roadmap
 
 | Alan | Durum | Sonraki bağımlılık |
 | --- | --- | --- |
-| Admin/iOS derlenebilirliği | DONE | E2E UI/Cloud testleri. |
-| Schema/RLS kaynakları | IMPLEMENTED | Migration/policy Cloud doğrulaması. |
-| iOS public data UI | IMPLEMENTED | Real device, accessibility, dark mode ve live data test. |
-| Admin operasyon UI | IMPLEMENTED | Normal/master role matrix, CRUD/Storage tests. |
-| Anonymous report | IMPLEMENTED | Controlled insert → review → cleanup; abuse policy. |
-| Phone GPS update | IMPLEMENTED, BLOCKED | Anonim location write kabulü ve source validation/rate limit kararı. |
-| Real BLE/collar | PLANNED/DEFERRED | Hardware protocol, trust model, physical device. |
-| Production release | BLOCKED | Cloud/Storage/role/deploy/monitoring/CI/device doğrulaması. |
+| Web/iOS derlenebilirlik | DONE | Gerçek cihaz/Cloud kullanıcı yolculuğu. |
+| Şema/RLS kaynakları 001–006 | IMPLEMENTED | Cloud migration/policy verification. |
+| BLE discovery | DONE | Fiziksel keşif doğrulandı. |
+| Public PawLink collar mapping | IN PROGRESS | 007 migration review + Cloud apply + assigned collar data. |
+| GPS location update UX | IMPLEMENTED | Live RPC write sonucu. |
+| Admin CRUD/Storage | IMPLEMENTED | Normal/master admin, Storage E2E test matrisi. |
+| Production release | BLOCKED | CI, role/storage/function/device validation, monitoring, deployment kararı. |
 
-### Belgelerle belirlenen çelişkiler
+Eski belgelerle önemli çelişkiler:
 
-| Eski belge | Çelişki | Güncel kaynak |
+| Belge | Güncel kaynakla çelişki |
+| --- | --- |
+| `README.md`, `DEVELOPMENT_ROADMAP.md`, `BLUETOOTH_DESIGN.md`, user/presentation/technical guide’lar | Bluetooth’u mock/deferred olarak anlatır. Çalışma ağacında gerçek CoreBluetooth scanner vardır ve kullanıcı fiziksel keşfi doğrulamıştır. Bu belgeler güncellenmelidir. |
+| Eski `PROJECT_CONTEXT.md` | Git yok, `CoreBluetoothScanner` boş ve BLE mock iddiaları artık yanlıştır. |
+| `PRODUCT_SPEC.md` | Adminlerin eşit yetkili olduğunu söyler; 005 super-admin kavramını eklemiştir. |
+| `MEMBER_APP_STATUS_REPORT.md` | Public health/BLE eksik/deferred olarak anılır; kaynak daha ileri durumdadır, ancak E2E kanıtları hâlâ sınırlıdır. |
+| `PAWLINK_MASTER_SUPABASE.ino` ile task anlatımı | Master firmware source’daki endpoint adı, belirtilen hardware Function adıyla tutarsız görünür; iOS akışını etkilemez ama donanım sahibi doğrulamalıdır. |
+
+## 17. Security, reliability ve teknik borç değerlendirmesi
+
+| Seviye | Bulgu | Etki / öneri |
 | --- | --- | --- |
-| Eski `PROJECT_CONTEXT.md` | `AdminsPage`, `NotesPage`, `/admins` ve admin UI çağrısı anlatır. | `App.tsx`/`AdminLayout` bunları içermez; repository'de note metotları kalmıştır ama UI yoktur. |
-| Eski project context/member raporu | Dört SF Symbol icon veya asset catalog yok iddiası. | Güncel SVG/PDF asset'leri altı standart + `other` mapping ile kullanılır. |
-| `PRODUCT_SPEC.md` | Tüm adminlerin eşit yetkili olduğu söylenir. | 005 migration süper admin ekler; panelde admin-create UI yoktur. |
-| `SECURITY.md` | Report image repository'nin seçilen fotoğrafı yeniden JPEG yaptığı yazılıdır. | Güncel iOS formu fotoğraf seçmez, `image_path:nil` gönderir. |
-| `FIRST_ADMIN_SETUP.md` | Invite akışı ana yol gibi görünür. | `create-admin` da kaynakta vardır, ancak SPA ikisini de çağırmaz. |
-| `DEVELOPMENT_ROADMAP.md` | Bluetooth navigation re-enable edilmemeli der. | Güncel `HomeView` Bluetooth tile'ı gösterir; yine de mock/demo akışıdır. |
+| Critical | Firmware kaynaklarında sabit hassas Wi-Fi/device yapılandırması bulunuyor. | Repository erişimi genişse credential rotasyonu ve firmware secret provisioning tasarımı acildir; değerleri loglamayın/commit etmeyin. |
+| High | `submit_dog_location` anon/auth tarafından çağrılabilir ve GPS kaynağını/collar yakınlığını server-side doğrulamaz. | Geçerli ama sahte koordinat public last location’ı değiştirebilir. Rate limit, plausibility, accuracy/timestamp ve trust modeli kararı gerekir. |
+| High | 007 eşleme migration ve mevcut RLS/Storage/Function Cloud state’i doğrulanmadı. | Kaynak ile production davranışı ayrışabilir; kontrollü test matrisi zorunludur. |
+| Medium | Anonymous report abuse koruması yok. | CAPTCHA/rate limit/dedup/monitoring değerlendirilmelidir. |
+| Medium | Test target/CI/telemetry yok. | Regresyon ve production hata tespiti zayıf. |
+| Medium | `setDogIcons()` delete-then-insert transaction değildir. | Kısmi hata ikon atamalarını boş bırakabilir; atomik RPC düşünülmeli. |
+| Medium | `adminRepository.ts` büyük, çok alanı bağlar. | İşlevsel değişikliklerle birlikte domain bazlı bölme planlanmalı. |
+| Low | Admin bundle için Vite chunk uyarısı. | Ölçümden sonra route-level lazy loading/manual chunks. |
+| Low | Legacy `MockBluetoothScanner`, `LocationService`, `Dog.examples`, `mockData.ts` kaynakları kalmış. | Preview/test amacı netleştirilmeli veya planlı kaldırılmalı. |
+| Informational | OSM doğrudan tile kullanımı. | Production trafik/attribution/policy uygunluğu incelenmeli. |
 
-## 17. Teknik borç, güçlü yönler ve öneriler
+## 18. Mimari güçlü yönler ve önerilen iyileştirmeler
 
-| Öncelik | Konu | Öneri |
-| --- | --- | --- |
-| P0 | Anonim location RPC | Gerçek field kullanımından önce ürün kararı, doğrulanabilir source/protocol, rate-limit ve plausibility tasarlayın. |
-| P0 | Role/Storage/Function E2E | Kontrollü master/normal/non-admin test matrisi; Cloud policy/migration ve Storage MIME/size kontrolü. |
-| P1 | Test/CI yokluğu | Önce repository/RPC/role smoke testleri, ardından CI ekleyin. |
-| P1 | Care icon update atomik değil | Transactional RPC veya DB-side atomik güncelleme değerlendirin. |
-| P1 | `adminRepository.ts` monolitik | Functional change ile karıştırmadan domain bazlı bölün. |
-| P1 | 500 kB admin bundle | Ölçüm sonrası route-level lazy loading/code splitting değerlendirin. |
-| P2 | Tekrarlanan fetch | Veri büyürse cache/partial failure handling ekleyin. |
-| P2 | Elle yazılmış DB types | Yetkili ortamda type generation süreci planlayın. |
-| P2 | Legacy mock kaynaklar | `BluetoothView.swift`, `LocationService.swift`, `Dog.examples`, `mockData.ts` için sahiplik/temizleme kararı verin. |
-| P2 | Monitoring yok | Release öncesi error tracking, alert, rate-limit ve retention kararı alın. |
+Güçlü yönler: public/private ayrımını RLS ile kurma; publishable/service-role ayrımı; iOS DTO/repository yapısı; fotoğraf replacement sırası; last-known-location’ın canlı takipten ayrılması; care-icon anahtar sözleşmesi; BLE ID’nin MAC/name yerine firmware payload’ından türetilmesi; yeni mapping tasarımının dar projection kullanmasıdır.
 
-**Güçlü yönler:** RLS tabanlı public/private ayrımı; client/service-role separation; DTO/repository yaklaşımı; fotoğraf replacement sırası; last-known-location ile real-time tracking ayrımı; iOS/webde ortak icon-key sözleşmesi.
+Öncelikli sırayla: (1) firmware credential riskini giderin, (2) 007’yi bağımsız SQL/RLS review sonrası apply edip active/inactive collar-assignment-dog testlerini yapın, (3) anonymous location write için ürün güvenlik kararını verin, (4) admin/storage/function role matrix çalıştırın, (5) minimal unit/integration testler ve CI ekleyin, (6) monitoring ve abuse controls tasarlayın. Büyük yeniden yazım yerine bu adımlar artımlı yapılmalıdır.
 
-## 18. Gelecek geliştirici/AI için zorunlu çalışma ilkeleri
+## 19. Gelecek geliştirici ve AI agent için zorunlu kısıtlar
 
-1. Bu belgeyi, ilgili feature kodunu ve ilgili migration'ı birlikte okuyun; geçmiş doküman iddialarını kodla kontrol edin.
-2. Admin değişikliğinde route/guard, page, repository, TypeScript types ve RLS etkisini birlikte inceleyin.
-3. iOS public veri değişikliğinde DTO, repository, UI loading/error/empty state ve `CampusDesign` mapping'ini birlikte güncelleyin.
-4. Yeni public alan için migration/RLS → DTO/types → repository → UI zincirinin tamamını ele alın; private alanı member query'ye eklemeyin.
-5. Applied migration değiştirmeyin, Cloud SQL/deploy otomatik çalıştırmayın.
-6. Service-role key'i iOS/web client'a asla taşımayın.
-7. Dog image path'i object path olarak saklayın ve upload → DB reference → old cleanup sırasını koruyun.
-8. Optional DATE alanında `null` kullanın; `"null"` veya boş string göndermeyin.
-9. Mock Bluetooth/phone GPS'i gerçek collar telemetry kanıtı saymayın.
-10. Konum, token, parola veya config değerini log/dokümana koymayın.
+1. Uygulanmış migration’ı değiştirmeyin; yeni DB davranışını yeni dosyada tanımlayın ve Cloud’a otomatik uygulamayın.
+2. Service-role, device key, Wi-Fi password veya başka sırları iOS/web/README/loga koymayın.
+3. RLS’i UI gizleme ile değiştirmeyin; public collar/assignment SELECT policy açmayın.
+4. BLE firmware’i salt okunur tutun; iOS sadece doğrulanmış manufacturer payload ile çalışmalıdır.
+5. Collar discovery, telefon GPS, last-known dog location ve gerçek collar telemetry farklı kaynaklardır; bunları eşdeğer göstermeyin.
+6. Optional DATE için JS `null` kullanın; `"null"` veya boş string göndermeyin.
+7. Fotoğraf sırasını upload → DB reference → old cleanup olarak koruyun.
+8. Yeni public veri için migration/RLS → DTO/types → repository → UI/error state zincirini birlikte gözden geçirin.
+9. Build başarısını Cloud E2E başarısı olarak raporlamayın.
 
-## 19. İnsan onayı gerektiren bilinmeyenler ve başvuru dosyaları
+## 20. İnsan onayı gereken bilinmeyenler ve başvuru dosyaları
 
-**İnsan onayı gerekenler:** 001–006'nın Cloud uygulanma durumu; `dog-images` public/MIME/size ayarları; Function deploy/secret/SMTP/Auth redirect; master/normal admin role sonuçları; Vercel domain/environment; iOS dağıtım/signing modeli; real BLE hardware protocol; anonymous location write ürün kararı; production monitoring/retention/rate-limit politikası.
+İnsan/onay gerektirenler: 001–006’nın Cloud uygulanma durumu; 007’nin security review/apply sonucu; `DOG-001` collar kaydı ve Boncuk aktif ataması; `dog-images` bucket MIME/size ayarları; Function deploy/secrets/SMTP/Auth redirect; normal/super-admin role sonuçları; Vercel domain/environment; iOS signing/distribution; firmware endpoint tutarlılığı; production retention/rate-limit/monitoring politikası.
 
-**Başvuru dosyaları:**
+Başvuru dosyaları:
 
-- Ürün: `README.md`, `docs/PRODUCT_SPEC.md`, `docs/CAMPUSDOGS_TECHNICAL_OVERVIEW_TR.md`, `docs/CAMPUSDOGS_USER_GUIDE_TR.md`.
-- Şema/güvenlik: `supabase/migrations/*.sql`, `docs/SECURITY.md`, `docs/DATABASE_SCHEMA.md`, `docs/DOG_IMAGE_STORAGE_SETUP.md`.
-- Geçmiş/test: `docs/PHASE_2_4_TEST_REPORT.md`, `docs/MEMBER_APP_STATUS_REPORT.md`, `docs/DEVELOPMENT_ROADMAP.md`.
-- Admin: `apps/admin/src/app/App.tsx`, `apps/admin/src/app/ProtectedRoute.tsx`, `apps/admin/src/services/adminRepository.ts`.
-- iOS: `apps/ios/CampusDogs/App/CampusDogsApp.swift`, `apps/ios/CampusDogs/Services/SupabaseRepositories.swift`, `apps/ios/CampusDogs/Features/Dogs/DogsViews.swift`.
-- Location/Bluetooth: `apps/ios/CampusDogs/Features/Bluetooth/DemoBluetoothView.swift`, `apps/ios/CampusDogs/Core/Location/OneShotLocationProvider.swift`, `apps/ios/CampusDogs/Core/Bluetooth/BluetoothScanner.swift`.
+- Ürün: `README.md`, `docs/PRODUCT_SPEC.md`, `docs/CAMPUSDOGS_*`, `docs/DEVELOPMENT_ROADMAP.md`.
+- Şema/security: `supabase/migrations/*.sql`, `supabase/seed.sql`, `docs/SECURITY.md`, `docs/PHASE_1_SECURITY_BACKEND_VERIFICATION.md`.
+- Admin: `apps/admin/src/app/App.tsx`, `ProtectedRoute.tsx`, `services/adminRepository.ts`, `pages/*`.
+- iOS: `CampusDogsApp.swift`, `Services/SupabaseRepositories.swift`, `Features/Dogs/DogsViews.swift`, `Features/Bluetooth/DemoBluetoothView.swift`, `Core/Bluetooth/BluetoothScanner.swift`, `Core/Location/OneShotLocationProvider.swift`.
+- Firmware: `tasma.ino`, `PAWLINK_MASTER_SUPABASE.ino` (salt okunur).

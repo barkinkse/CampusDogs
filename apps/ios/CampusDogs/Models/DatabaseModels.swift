@@ -12,6 +12,11 @@ struct DatabaseCareIcon: Codable, Identifiable { let id: UUID; let name: String;
     enum CodingKeys: String, CodingKey { case id, name, description; case iconKey = "icon_key" } }
 struct DatabaseDogCareIcon: Codable { let dogId: UUID; let careIconId: UUID
     enum CodingKeys: String, CodingKey { case dogId = "dog_id"; case careIconId = "care_icon_id" } }
+struct PublicPawLinkDog: Codable, Hashable {
+    let dogId: UUID
+    let dogName: String
+    enum CodingKeys: String, CodingKey { case dogId = "dog_id"; case dogName = "dog_name" }
+}
 struct DatabaseHealthRecord: Codable, Identifiable {
     let id: UUID; let dogId: UUID; let title: String; let description: String?; let status: DogHealthStatus; let isPublic: Bool; let recordedAt: Date
     enum CodingKeys: String, CodingKey { case id, title, description, status; case dogId = "dog_id"; case isPublic = "is_public"; case recordedAt = "recorded_at" }
