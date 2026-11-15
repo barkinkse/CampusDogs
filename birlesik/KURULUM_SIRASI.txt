@@ -1,0 +1,10 @@
+PAWLINK GECE MODU
+
+1. Tasma klasorundeki INO ve H dosyasi ayni klasorde kalmali. Tasmaya yukle.
+2. Master INO dosyasindaki WIFI_SSID, WIFI_PASSWORD ve DEVICE_KEY degerlerini kendi gecerli bilgilerinizle doldurun. Master'a yukle.
+3. Supabase Dashboard > Edge Functions > pawlink-collar-status > Code: mevcut index.ts kodunun yedegini alip yeni index.ts kodunu deploy edin.
+4. Web panelinden DOG-001 ile eslesen tasmada Gece Modu ac/kapat testini yapin. Yaklasik 15 saniye + BLE baglantisi suresi gerekebilir.
+
+UYARI: Ekran siyah olur, arka isik fiziksel olarak kapanmaz.
+UYARI: Bu paket WiFi sifrenizi ve cihaz anahtarinizi bilerek icermez. Daha once acik paylasilan anahtarlari yenileyin.
+UYARI: Supabase islevi, mevcut davranis gibi aktif kopek atamasi gerektirir.
